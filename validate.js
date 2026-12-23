@@ -83,6 +83,23 @@ export function validate() {
     hasErrors = true;
   }
 
+  // A quoted * is literal in the shell case pattern, so it never matches
+  const quotedWildcards = [];
+  for (const mapping of mappingNames) {
+    const names = fs.readFileSync(`./mappings/${mapping}`, "utf8").match(/"[^"]*"/g) ?? [];
+    for (const name of names) {
+      if (name.includes("*")) quotedWildcards.push({ mapping, name });
+    }
+  }
+
+  if (quotedWildcards.length > 0) {
+    console.error("\nError: Wildcards inside quotes (put * outside the quotes):");
+    quotedWildcards.forEach(({ mapping, name }) =>
+      console.error(`   - ${mapping} - ${name}`)
+    );
+    hasErrors = true;
+  }
+
   // Report orphaned SVGs (informational, not an error)
   const orphanedSvgs = [];
   for (const svg of svgNames) {
