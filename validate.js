@@ -161,6 +161,29 @@ export function validate() {
     hasErrors = true;
   }
 
+  // Check for app names used in more than one mapping
+  const appOwners = new Map();
+  for (const mapping of mappingNames) {
+    const { entries } = parseMapping(
+      fs.readFileSync(`./mappings/${mapping}`, "utf8")
+    );
+    for (const { name, wildcard } of entries) {
+      const appName = `"${name}"${wildcard ? "*" : ""}`;
+      if (!appOwners.has(appName)) appOwners.set(appName, new Set());
+      appOwners.get(appName).add(mapping);
+    }
+  }
+
+  const duplicateApps = [...appOwners].filter(([, owners]) => owners.size > 1);
+
+  if (duplicateApps.length > 0) {
+    console.error("\nError: App names in more than one mapping:");
+    duplicateApps.forEach(([name, owners]) =>
+      console.error(`   - ${name} - ${[...owners].join(", ")}`)
+    );
+    hasErrors = true;
+  }
+
   // Report orphaned SVGs (informational, not an error)
   const orphanedSvgs = [];
   for (const svg of svgNames) {
