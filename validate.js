@@ -63,6 +63,26 @@ export function validate() {
     hasErrors = true;
   }
 
+  // Check for app names used in more than one mapping
+  const appOwners = new Map();
+  for (const mapping of mappingNames) {
+    for (const appName of fs.readFileSync(`./mappings/${mapping}`, "utf8").split("|")) {
+      const name = appName.trim();
+      if (!appOwners.has(name)) appOwners.set(name, new Set());
+      appOwners.get(name).add(mapping);
+    }
+  }
+
+  const duplicateApps = [...appOwners].filter(([, owners]) => owners.size > 1);
+
+  if (duplicateApps.length > 0) {
+    console.error("\nError: App names in more than one mapping:");
+    duplicateApps.forEach(([name, owners]) =>
+      console.error(`   - ${name} - ${[...owners].join(", ")}`)
+    );
+    hasErrors = true;
+  }
+
   // A quoted * is literal in the shell case pattern, so it never matches
   const quotedWildcards = [];
   for (const mapping of mappingNames) {
