@@ -2,10 +2,68 @@ import { execSync } from "node:child_process";
 import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import { annotateFont, fontFileName } from "./annotate.js";
-import { validate } from "./validate.js";
+import { parseMapping, validate } from "./validate.js";
 
 export const startMarker = "### START-OF-ICON-MAP";
 export const endMarker = "### END-OF-ICON-MAP";
+
+function bashLiteral(value) {
+	return `'${String(value).replaceAll("'", "'\\''")}'`;
+}
+
+function luaString(value) {
+	let out = '"';
+	for (const char of String(value)) {
+		const code = char.codePointAt(0);
+		if (char === "\\") out += "\\\\";
+		else if (char === '"') out += '\\"';
+		else if (char === "\n") out += "\\n";
+		else if (char === "\r") out += "\\r";
+		else if (char === "\t") out += "\\t";
+		else if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) {
+			out += `\\${String(code).padStart(3, "0")}`;
+		} else {
+			out += char;
+		}
+	}
+	return `${out}"`;
+}
+
+export function renderBashIconMap(iconMap) {
+	return `
+${startMarker}
+function __icon_map() {
+    case "$1" in
+${iconMap
+	.map(
+		({ entries, iconName }) =>
+			`   ${entries
+				.map((entry) => `${bashLiteral(entry.name)}${entry.wildcard ? "*" : ""}`)
+				.join("|")})
+        icon_result=${bashLiteral(iconName)}
+        ;;`
+	)
+	.join("\n")}
+    *)
+        icon_result=":default:"
+        ;;
+    esac
+}
+${endMarker}`;
+}
+
+export function renderLuaIconMap(iconMap) {
+	return `return {
+${iconMap
+	.map(({ entries, iconName }) =>
+		entries
+			.map((entry) => `\t[${luaString(entry.name)}] = ${luaString(iconName)},`)
+			.join("\n")
+	)
+	.join("\n")}
+}
+`;
+}
 
 export function build() {
 	// Validate mappings before building
@@ -44,32 +102,20 @@ export function build() {
 	annotateFont(`./dist/${fontFileName}`);
 
 	const iconMap = fs.readdirSync("./mappings").filter((file) => file !== ".DS_Store").map((file) => {
-		const iconName = file.replace(".svg", "");
-		const appNames = fs.readFileSync(`./mappings/${file}`, "utf8").trim();
+		const iconName = file;
+		const { entries, errors } = parseMapping(
+			fs.readFileSync(`./mappings/${file}`, "utf8")
+		);
+		if (errors.length > 0) {
+			throw new Error(`Invalid mapping ${file}: ${errors.join("; ")}`);
+		}
 		return {
 			iconName,
-			appNames,
+			entries,
 		};
 	});
 
-	const iconMapBashFn = `
-${startMarker}
-function __icon_map() {
-    case "$1" in
-${iconMap
-	.map(
-		({ appNames, iconName }) =>
-			`   ${appNames})
-        icon_result="${iconName}"
-        ;;`
-	)
-	.join("\n")}
-    *)
-        icon_result=":default:"
-        ;;
-    esac
-}
-${endMarker}`;
+	const iconMapBashFn = renderBashIconMap(iconMap);
 
 	fs.writeFileSync(
 		"./dist/icon_map.sh",
@@ -88,23 +134,7 @@ fi
 		"utf8"
 	);
 
-	const iconMapLua = `return {
-${iconMap
-	.map(({ appNames, iconName }) =>
-		appNames
-			.split("|")
-			// remove all * in mappings
-			.map((app) => app.replace("*", ""))
-			.map((app) => {
-				const cleanApp = app.trim();
-				const cleanAppOnly = cleanApp.replace(/"/g, "");
-				// Escape Lua string by wrapping in [[ ]] for literal strings
-				return `\t[ [[${cleanAppOnly}]] ] = "${iconName}",`;
-			})
-			.join("\n")
-	)
-	.join("\n")}
-}\n`;
+	const iconMapLua = renderLuaIconMap(iconMap);
 
 	fs.writeFileSync("./dist/icon_map.lua", iconMapLua, "utf8");
 
@@ -112,10 +142,12 @@ ${iconMap
 	fs.chmodSync("./dist/icon_map.sh", 0o755);
 
 	const iconMapJson = JSON.stringify(
-		iconMap.map((a) => {
+		iconMap.map(({ iconName, entries }) => {
 			return {
-				iconName: a.iconName,
-				appNames: a.appNames.replaceAll('"', "").split(" | "),
+				iconName,
+				appNames: entries.map(
+					(entry) => `${entry.name}${entry.wildcard ? "*" : ""}`
+				),
 			};
 		}),
 		null,

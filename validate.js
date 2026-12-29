@@ -2,6 +2,70 @@ import fs from "node:fs";
 import { pathToFileURL } from "node:url";
 import isSvg from "is-svg";
 
+// Characters that are interpreted by bash case patterns / double-quoted strings
+// or that break out of the generated Lua long-bracket string.
+const UNSAFE_NAME_CHARS = /[$`\\[\]\u0000-\u001f\u007f-\u009f]/;
+
+/**
+ * Mapping file names become icon names in icon_map.sh and icon_map.lua.
+ */
+export function validateMappingName(iconName) {
+  if (!/^:[A-Za-z0-9_-]+:$/.test(iconName)) {
+    return `Mapping file name must look like :snake_case_name: (got ${JSON.stringify(iconName)})`;
+  }
+  return null;
+}
+
+/**
+ * Parse a mapping file into its app name entries.
+ * Every entry must be a double-quoted literal, optionally followed by a `*`
+ * wildcard outside the quotes: `"App Name"`, `"App Name"*`.
+ */
+export function parseMapping(content) {
+  const entries = [];
+  const errors = [];
+  const trimmed = content.trim();
+
+  if (!trimmed) {
+    return { entries, errors: ["Mapping file is empty"] };
+  }
+
+  for (const part of trimmed.split("|")) {
+    const raw = part.trim();
+    // A quoted pipe is split apart here and fails the grammar below.
+    const match = /^"([^"]*)"(\*)?$/.exec(raw);
+    if (!match) {
+      errors.push(
+        `Invalid mapping entry ${JSON.stringify(raw)} (expected "App Name" or "App Name"*)`
+      );
+      continue;
+    }
+
+    const name = match[1];
+    if (!name) {
+      errors.push("Empty app name");
+      continue;
+    }
+    if (name.includes("*")) {
+      errors.push(
+        `Wildcard inside quotes in ${JSON.stringify(raw)} (put * outside the quotes)`
+      );
+      continue;
+    }
+    const unsafe = name.match(UNSAFE_NAME_CHARS);
+    if (unsafe) {
+      errors.push(
+        `Unsafe character ${JSON.stringify(unsafe[0])} in mapping entry ${JSON.stringify(name)}`
+      );
+      continue;
+    }
+
+    entries.push({ name, wildcard: Boolean(match[2]) });
+  }
+
+  return { entries, errors };
+}
+
 function isValidSVG(filePath) {
   try {
     const content = fs.readFileSync(filePath, "utf8");
@@ -63,20 +127,37 @@ export function validate() {
     hasErrors = true;
   }
 
-  // A quoted * is literal in the shell case pattern, so it never matches
-  const quotedWildcards = [];
+  // Reject mapping names and contents that could inject into the generated
+  // bash case patterns or Lua strings.
+  const invalidMappingNames = [];
+  const invalidMappingContents = [];
   for (const mapping of mappingNames) {
-    const names = fs.readFileSync(`./mappings/${mapping}`, "utf8").match(/"[^"]*"/g) ?? [];
-    for (const name of names) {
-      if (name.includes("*")) quotedWildcards.push({ mapping, name });
+    const nameError = validateMappingName(mapping);
+    if (nameError) {
+      invalidMappingNames.push({ mapping, error: nameError });
+    }
+    const { errors } = parseMapping(
+      fs.readFileSync(`./mappings/${mapping}`, "utf8")
+    );
+    if (errors.length > 0) {
+      invalidMappingContents.push({ mapping, errors });
     }
   }
 
-  if (quotedWildcards.length > 0) {
-    console.error("\nError: Wildcards inside quotes (put * outside the quotes):");
-    quotedWildcards.forEach(({ mapping, name }) =>
-      console.error(`   - ${mapping} - ${name}`)
+  if (invalidMappingNames.length > 0) {
+    console.error("\nError: Invalid mapping file names:");
+    invalidMappingNames.forEach(({ mapping, error }) =>
+      console.error(`   - ${JSON.stringify(mapping)} - ${error}`)
     );
+    hasErrors = true;
+  }
+
+  if (invalidMappingContents.length > 0) {
+    console.error("\nError: Invalid mapping contents:");
+    invalidMappingContents.forEach(({ mapping, errors }) => {
+      console.error(`   - ${mapping}`);
+      errors.forEach((error) => console.error(`     - ${error}`));
+    });
     hasErrors = true;
   }
 

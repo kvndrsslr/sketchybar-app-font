@@ -28,6 +28,7 @@ jobs:
       - name: Auto-merge eligible icon PR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         run: |
           set -euo pipefail
 
@@ -35,10 +36,9 @@ jobs:
           PR_NUMBER="$(jq -r '.workflow_run.pull_requests[0].number // empty' "$GITHUB_EVENT_PATH" 2>/dev/null || true)"
           if [ -z "$PR_NUMBER" ]; then
             echo "No PR in workflow_run payload; trying head SHA fallback"
-            HEAD_SHA='${{ github.event.workflow_run.head_sha }}'
             PR_NUMBER="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open \
               --json number,headRefOid \
-              --jq ".[] | select(.headRefOid == \"$HEAD_SHA\") | .number" 2>/dev/null | head -n1 || true)"
+              --jq --arg sha "$HEAD_SHA" '.[] | select(.headRefOid == $sha) | .number' 2>/dev/null | head -n1 || true)"
           fi
           if [ -z "$PR_NUMBER" ]; then
             echo "Could not determine PR number; nothing to merge"
@@ -66,25 +66,42 @@ jobs:
             exit 0
           fi
 
+          # The merge must apply to the exact commit that was validated, not to
+          # whatever the PR head happens to be now.
+          PR_HEAD_SHA="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+            --json headRefOid --jq '.headRefOid' 2>/dev/null || true)"
+          if [ "$PR_HEAD_SHA" != "$HEAD_SHA" ]; then
+            echo "PR head '$PR_HEAD_SHA' does not match validated commit '$HEAD_SHA' -> skipping"
+            exit 0
+          fi
+
+          BASE_SHA="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+            --json baseRefOid --jq '.baseRefOid' 2>/dev/null || true)"
+          if [ -z "$BASE_SHA" ]; then
+            echo "Could not determine PR base commit -> holding for manual review"
+            exit 0
+          fi
+
           # Only auto-merge icon-contribution PRs: every changed file must live under
           # svgs/ or mappings/. Any code change is held for manual review.
+          # List files from the validated commit's diff, not from a later PR head.
           set +e
-          FILES="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
-            --json files --jq '.files[].path' 2>/dev/null)"
+          FILES="$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE_SHA...$HEAD_SHA" \
+            --paginate --jq '.files[].filename' 2>/dev/null)"
           rc_files=$?
           set -e
           ALLOWED=true
-          if [ $rc_files -eq 0 ]; then
-            for f in $FILES; do
+          if [ $rc_files -eq 0 ] && [ -n "$FILES" ]; then
+            while IFS= read -r f; do
               case "$f" in
                 svgs/*|mappings/*)
                   echo "  file ok: $f" ;;
                 *)
                   echo "  file NOT allowed: $f"; ALLOWED=false ;;
               esac
-            done
+            done <<< "$FILES"
           else
-            echo "  could not list files (rc=$rc_files) -> holding for manual review"
+            echo "  could not list files for validated commit (rc=$rc_files) -> holding for manual review"
             ALLOWED=false
           fi
           if [ "$ALLOWED" != "true" ]; then
@@ -118,5 +135,15 @@ jobs:
             exit 0
           fi
 
-          gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --squash --delete-branch
+          # Guard against a push racing the checks above: merge only if the PR head
+          # is still the validated commit.
+          CURRENT_HEAD_SHA="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+            --json headRefOid --jq '.headRefOid' 2>/dev/null || true)"
+          if [ "$CURRENT_HEAD_SHA" != "$HEAD_SHA" ]; then
+            echo "PR head moved to '$CURRENT_HEAD_SHA' (validated '$HEAD_SHA') -> skipping"
+            exit 0
+          fi
+
+          gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --squash --delete-branch \
+            --match-head-commit "$HEAD_SHA"
           echo "  Merged #$PR_NUMBER"

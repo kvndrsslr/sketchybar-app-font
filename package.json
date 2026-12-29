@@ -5,6 +5,7 @@
   "description": "App font for sketchybar, bootstrapped using SVGs from simple-bar",
   "scripts": {
     "validate": "node ./validate.js",
+    "test": "node --test",
     "build": "node ./build.js",
     "build:install": "node ./install.js",
     "build:dev": "node ./watch.js"

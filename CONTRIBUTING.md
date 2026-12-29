@@ -57,7 +57,9 @@ The file content lists every app name variant that should resolve to this icon, 
 "App Name" | "App Name (variant)"
 ```
 
-Use the exact string as it appears in macOS — check Activity Monitor or the menu bar. Wildcard `*` is supported for suffix-matching (e.g. `"My App*"` matches `"My App 2"`, `"My App Pro"`, etc.).
+Use the exact string as it appears in macOS — check Activity Monitor or the menu bar. Wildcard `*` is supported for suffix-matching (e.g. `"My App"*` matches `"My App 2"`, `"My App Pro"`, etc.).
+
+Every app name must be double-quoted, with any wildcard placed outside the quotes. Mapping names must look like `:snake_case_app_name:`. Characters that can be interpreted by the shell or Lua (`$`, backticks, backslashes, brackets, `|` inside a name, and control characters) are rejected by `pnpm run validate`.
 
 ### 6. Test locally
 

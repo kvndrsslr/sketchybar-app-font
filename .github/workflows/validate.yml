@@ -29,3 +29,6 @@ jobs:
 
       - name: Validate SVGs and mappings
         run: pnpm run validate
+
+      - name: Run tests
+        run: pnpm test
