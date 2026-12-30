@@ -38,7 +38,7 @@ jobs:
             echo "No PR in workflow_run payload; trying head SHA fallback"
             PR_NUMBER="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open \
               --json number,headRefOid \
-              --jq --arg sha "$HEAD_SHA" '.[] | select(.headRefOid == $sha) | .number' 2>/dev/null | head -n1 || true)"
+              --jq '.[] | select(.headRefOid == env.HEAD_SHA) | .number' 2>/dev/null | head -n1 || true)"
           fi
           if [ -z "$PR_NUMBER" ]; then
             echo "Could not determine PR number; nothing to merge"
@@ -85,9 +85,10 @@ jobs:
           # Only auto-merge icon-contribution PRs: every changed file must live under
           # svgs/ or mappings/. Any code change is held for manual review.
           # List files from the validated commit's diff, not from a later PR head.
+          # The compare API returns at most 300 files, so hold larger PRs.
           set +e
           FILES="$(gh api "repos/$GITHUB_REPOSITORY/compare/$BASE_SHA...$HEAD_SHA" \
-            --paginate --jq '.files[].filename' 2>/dev/null)"
+            --jq 'if (.files | length) >= 300 then error("too many files") else .files[] | .filename, (.previous_filename // empty) end' 2>/dev/null)"
           rc_files=$?
           set -e
           ALLOWED=true
@@ -107,9 +108,8 @@ jobs:
           if [ "$ALLOWED" != "true" ]; then
             echo "Not merging (contains non-icon/code changes)"
             BODY="This PR changes files outside **svgs/** and **mappings/**, so it can't be auto-merged. Icon contributions that only touch **svgs/** and **mappings/** are merged automatically — anything else needs manual review."
-            if ! gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
-                 --json comments --jq --arg body "$BODY" \
-                 'any(.comments[]; .body == $body)' 2>/dev/null | grep -qx true; then
+            if ! BODY="$BODY" gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" \
+                 --json comments --jq 'any(.comments[]; .body == env.BODY)' 2>/dev/null | grep -qx true; then
               gh pr comment "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --body "$BODY" || true
             fi
             exit 0
